@@ -114,7 +114,7 @@ The real risk is a wrong translation. Haiku can make mistakes, so check importan
 ## Good to know
 
 - **Cost.** Translations are calls to Claude Haiku through your own Claude Code session. They count toward your plan or API bill.
-- **Versions.** Tested with Claude Code 2.1.358 on Windows, in the desktop app and the terminal. The plugin interface it uses is still new, so an update may break it.
+- **Versions.** We recommend the latest version of Claude Code. The minimum is 2.1.287 in the terminal and 2.1.286 in the desktop app. Tested with 2.1.358 on Windows, in both. The plugin interface it uses is still new, so a future update may break it.
 
 ## Anthropic's terms
 
@@ -240,7 +240,7 @@ Claude 不知道有翻译：它只收到你那句话的英文，没有任何附�
 ### 须知
 
 - **费用**：翻译通过你自己的 Claude Code 调用 Claude Haiku，用量算在你的套餐或 API 账单里。
-- **版本**：在 Windows 上用 Claude Code 2.1.358 测过，包括桌面端和终端。插件用的接口还很新，Claude Code 更新后可能失效。
+- **版本**：推荐使用最新版的 Claude Code。最低要求：终端 2.1.287，桌面端 2.1.286。在 Windows 上用 2.1.358 测过，两边都正常。插件用的接口还很新，以后 Claude Code 更新也可能让它失效。
 
 ### Anthropic 的条款
 
