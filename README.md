@@ -134,6 +134,12 @@ claude plugin test .
 claude plugin validate .
 ```
 
+## Thanks
+
+Thanks to [LinuxDo](https://linux.do/). The idea for this project came from the community there.
+
+Sincere, friendly, united and professional: together we build a community we are proud of.
+
 [MIT license](LICENSE)
 
 ---
@@ -245,3 +251,9 @@ Claude 不知道有翻译：它只收到你那句话的英文，没有任何附�
 条款里没有提到这类插件，也没有说认可，而且可能会变。如果这对你很重要，请看一下[消费者条款](https://www.anthropic.com/legal/consumer-terms)、[使用政策](https://www.anthropic.com/legal/aup)和 Claude Code 的[法律说明](https://code.claude.com/docs/en/legal-and-compliance)。通过公司使用 Claude 的，以公司的协议为准。
 
 en-route 是独立项目，不是 Anthropic 制作的，也没有经过它的审核或认可。
+
+### 致谢
+
+感谢 [LinuxDo](https://linux.do/)，项目的灵感来自佬友们。
+
+真诚、友善、团结、专业，共建你我引以为荣之社区。
