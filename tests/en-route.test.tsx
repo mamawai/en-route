@@ -302,7 +302,38 @@ test('a finished reply shows translated, and the button brings the English back'
   await ui.unmount()
 })
 
-test('a question popup is shown translated, and Claude gets English, also for what the person typed', async ($, on) => {
+// Claude Code 最多替插件保存 256 个值，一条消息就要记两份
+test('a long conversation does not run out of room for translations', async ($, on) => {
+  engine(on)
+  const texts = Array.from({ length: 150 }, (_, i) => [`第${i}句`, `Sentence ${i}`] as const)
+  haiku(on, Object.fromEntries(texts.map(([own, english]) => [own, { ...chinese, english }])))
+
+  for (const [own, english] of texts) {
+    expect((await $.prompt.submit({ ...typed, text: own })) as { text: string }).toMatchObject({ text: english })
+  }
+})
+
+// 桌面端：答案是数组，选项的名字也能换。终端：答案是一个字符串，名字不能换，译名写在说明里
+const popups = [
+  {
+    surface: 'desktop' as const,
+    answer: ['Blue', '绿的也行'],
+    options: [
+      { label: '蓝色', description: '沉稳' },
+      { label: '红色', description: '醒目' },
+    ],
+  },
+  {
+    surface: 'terminal' as const,
+    answer: 'Blue, 绿的也行',
+    options: [
+      { label: 'Blue', description: '蓝色: 沉稳' },
+      { label: 'Red', description: '红色: 醒目' },
+    ],
+  },
+]
+
+for (const { surface, answer, options } of popups) test(`a question popup on the ${surface} is shown translated, and Claude gets English, also for what the person typed`, async ($, on) => {
   // 排在 engine 前面，只看一眼传给引擎的内容
   const drawn: unknown[] = []
   on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
@@ -329,7 +360,7 @@ test('a question popup is shown translated, and Claude gets English, also for wh
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     asked.push(e.questions[0]!.question)
 
-    return { result: { questions: e.questions, answers: { 'Which color?': ['Blue', '绿的也行'] } } }
+    return { result: { questions: e.questions, answers: { 'Which color?': answer } } }
   })
 
   await $.prompt.submit({ ...typed, text: '改一下' })
@@ -341,17 +372,14 @@ test('a question popup is shown translated, and Claude gets English, also for wh
     plugin: 'en-route',
     component: 'AskUserQuestion',
     requestId: 'ask',
-    surface: 'desktop',
+    surface,
     props: { tool: 'AskUserQuestion', questions: [question] },
   } as never)
   expect(drawn.at(-1)).toEqual({
     question: '哪种颜色？',
     header: '颜色',
     multiSelect: true,
-    options: [
-      { label: '蓝色', description: '沉稳' },
-      { label: '红色', description: '醒目' },
-    ],
+    options,
   })
   await ui.unmount()
 })

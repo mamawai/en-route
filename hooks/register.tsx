@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Folder, Piece, Prompt } from '../types'
+import type { Bucket, Folder, Kept, Piece, Prompt } from '../types'
 import { cut, fromEnglish, labelsFromEnglish, languageFrom, toEnglish, wordsOf } from './translate'
 
 const language = atom({ plugin: 'en-route', key: 'language' } as const, null)
@@ -10,6 +10,7 @@ const prompts = { plugin: 'en-route', key: 'prompts' } as const
 const pieces = { plugin: 'en-route', key: 'pieces' } as const
 const showsEnglish = { plugin: 'en-route', key: 'showsEnglish' } as const
 const labels = { plugin: 'en-route', key: 'labels' } as const
+const live = { plugin: 'en-route', key: 'live' } as const
 
 type Question = { question: string; header: string; options: { label: string; description?: string }[] }
 
@@ -36,21 +37,96 @@ function idOf(text: string): string {
 const withoutPasteTags = (text: string) => text.replace(/\n?<\/?pasted_content[^>]*>/g, '')
 const promptIdOf = (text: string) => idOf(withoutPasteTags(text).replace(/\s+/g, ''))
 
-// transcript：跟着对话记录一起存，重新打开这个对话时译文还在
-const savePrompt = ($: EngineInterface, text: string, prompt: Prompt) =>
-  update($, { ...prompts, id: promptIdOf(text) }, () => prompt, { lasts: 'transcript' })
+// Claude Code 最多替一个插件随对话保存 256 个值、共 40 万字符，再多就报错，后面的译文全都出不来。
+// 所以屏幕上用的放在内存里，随对话保存的那一份装进 40 个桶，桶满了丢掉最早的
+const BUCKETS = { prompts: 10, pieces: 25, showsEnglish: 2, labels: 3 }
+const BUCKET_SIZE = 9_000
+
+// 下面三个函数，Claude Code 要求直接写明读写哪个值、存不存，所以四种各写一遍
+function readSaved($: EngineInterface, kind: keyof Kept, id: string): Promise<unknown> {
+  switch (kind) {
+    case 'prompts':
+      return read($, { ...prompts, id })
+    case 'pieces':
+      return read($, { ...pieces, id })
+    case 'showsEnglish':
+      return read($, { ...showsEnglish, id })
+    case 'labels':
+      return read($, { ...labels, id })
+  }
+}
+
+// lasts: 'transcript' 是跟着对话记录一起存，重新打开这个对话时译文还在
+function writeSaved($: EngineInterface, kind: keyof Kept, id: string, change: (value: unknown) => never): Promise<unknown> {
+  switch (kind) {
+    case 'prompts':
+      return update($, { ...prompts, id }, change, { lasts: 'transcript' })
+    case 'pieces':
+      return update($, { ...pieces, id }, change, { lasts: 'transcript' })
+    case 'showsEnglish':
+      return update($, { ...showsEnglish, id }, change, { lasts: 'transcript' })
+    case 'labels':
+      return update($, { ...labels, id }, change, { lasts: 'transcript' })
+  }
+}
+
+// 不带 lasts 再写一次，就让出了名额，以后也不会再送回来
+function release($: EngineInterface, kind: keyof Kept, id: string): Promise<unknown> {
+  switch (kind) {
+    case 'prompts':
+      return update($, { ...prompts, id }, value => value!)
+    case 'pieces':
+      return update($, { ...pieces, id }, value => value!)
+    case 'showsEnglish':
+      return update($, { ...showsEnglish, id }, value => value!)
+    case 'labels':
+      return update($, { ...labels, id }, value => value!)
+  }
+}
+
+const bucketOf = (kind: keyof Kept, id: string) =>
+  `bucket${[...id].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % BUCKETS[kind]}`
+
+// 只在内存里记住
+const remember = <K extends keyof Kept>($: EngineInterface, kind: K, id: string, value: Kept[K]) =>
+  update($, { ...live, id: `${kind}:${id}` }, () => value)
+
+// 记住，并且随对话保存
+async function keep<K extends keyof Kept>($: EngineInterface, kind: K, id: string, value: Kept[K]) {
+  await remember($, kind, id, value)
+  await writeSaved($, kind, bucketOf(kind, id), bucket => {
+    const all: Bucket<K> = [...((bucket ?? []) as Bucket<K>).filter(([one]) => one !== id), [id, value]]
+    while (JSON.stringify(all).length > BUCKET_SIZE) all.shift()
+
+    return all as never
+  })
+}
+
+async function recall<K extends keyof Kept>($: EngineInterface, kind: K, id: string): Promise<Kept[K] | undefined> {
+  const shown = (await read($, { ...live, id: `${kind}:${id}` })) as Kept[K] | undefined
+
+  if (shown !== undefined) {
+    return shown
+  }
+
+  const bucket = (await readSaved($, kind, bucketOf(kind, id))) as Bucket<K> | undefined
+
+  return bucket?.find(([one]) => one === id)?.[1]
+}
+
+const savePrompt = ($: EngineInterface, text: string, prompt: Prompt) => keep($, 'prompts', promptIdOf(text), prompt)
 
 async function translatePiece($: EngineInterface, english: string) {
   const to = await read($, language)
-  const piece = { ...pieces, id: idOf(english) }
+  const id = idOf(english)
 
-  if (to === null || (await read($, piece))?.status === 'done') {
+  if (to === null || (await recall($, 'pieces', id))?.status === 'done') {
     return
   }
 
   await update($, pending, list => [...new Set([...list, english])], { lasts: 'transcript' })
   // “翻译中”不存进对话记录，否则中途关掉应用，重开后会一直停在这里
-  await update($, piece, (): Piece => ({ status: 'running', translated: '' }))
+  await remember($, 'pieces', id, { status: 'running', translated: '' })
 
   let result: Piece
   try {
@@ -59,7 +135,7 @@ async function translatePiece($: EngineInterface, english: string) {
     result = { status: 'failed', translated: '' }
   }
 
-  await update($, piece, () => result, { lasts: 'transcript' })
+  await keep($, 'pieces', id, result)
   await update($, pending, list => list.filter(one => one !== english), { lasts: 'transcript' })
 }
 
@@ -73,6 +149,8 @@ const piecesOf = (reply: string) => {
 export const register: Register = on => {
   // 刚运行过 /en，它留在对话里的那几行还没清空
   let isHidingCommand = false
+  // 旧版本留下的，等着搬进桶里
+  const old: [keyof Kept, string, Kept[keyof Kept]][] = []
 
   // 插件重新加载、应用重开时都会走到这里：接着译上次没译完的
   on('session.start', async ($, e, next) => {
@@ -84,6 +162,23 @@ export const register: Register = on => {
 
     for (const english of await read($, pending)) {
       $.clock.after(1, () => void translatePiece($, english))
+    }
+
+    return next(e)
+  })
+
+  // 0.3.1 和更早的版本一条占一个名额。重新打开那样的对话时，存过的会一条条送回来，把它们搬进桶里
+  on('state.set', { plugin: 'en-route', key: ['prompts', 'pieces', 'showsEnglish', 'labels'] }, ($, e, next) => {
+    if (!Array.isArray(e.value) && old.push([e.key, e.id, e.value]) === 1) {
+      $.clock.after(1, async () => {
+        const moving = old.splice(0)
+        for (const [kind, id] of moving) {
+          await release($, kind, id)
+        }
+        for (const [kind, id, value] of moving) {
+          await keep($, kind, id, value)
+        }
+      })
     }
 
     return next(e)
@@ -169,7 +264,7 @@ export const register: Register = on => {
 
   // 自己发的消息仍显示原文，按 EN 看 Claude 实际收到的英文
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
-    const known = await read($, { ...prompts, id: promptIdOf(e.props.text) })
+    const known = await recall($, 'prompts', promptIdOf(e.props.text))
 
     if (known === undefined) {
       return next(e)
@@ -235,7 +330,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const to = await read($, language)
     const written = piecesOf(e.props.text)
-    const known = await Promise.all(written.map(piece => read($, { ...pieces, id: idOf(piece) })))
+    const known = await Promise.all(written.map(piece => recall($, 'pieces', idOf(piece))))
 
     // 装插件之前的，或者第一段还没写完的
     if (to === null || known.every(one => one === undefined)) {
@@ -251,8 +346,7 @@ export const register: Register = on => {
     }
 
     const { Box, Button } = $.ui.resolve(e)
-    const view = { ...showsEnglish, id: idOf(e.props.text) }
-    const isEnglish = (await read($, view)) ?? false
+    const isEnglish = (await recall($, 'showsEnglish', idOf(e.props.text))) ?? false
     const text = isEnglish ? e.props.text : translated
     // “↻”是有几段没译成，按一下重译；“…”是还在译
     const hasFailed = known.some(one => one?.status === 'failed')
@@ -260,7 +354,7 @@ export const register: Register = on => {
 
     const press = () =>
       isEnglish || isWhole
-        ? update($, view, was => !was, { lasts: 'transcript' })
+        ? keep($, 'showsEnglish', idOf(e.props.text), !isEnglish)
         : Promise.all(written.map(piece => translatePiece($, piece)))
 
     return (
@@ -288,25 +382,27 @@ export const register: Register = on => {
     ])
     const texts = [...new Set(parts)].filter(text => text !== '')
     const translated = await labelsFromEnglish($, texts, to)
-    await Promise.all(
-      texts.map((text, index) => update($, { ...labels, id: idOf(text) }, () => translated[index]!, { lasts: 'transcript' })),
-    )
+    await Promise.all(texts.map((text, index) => keep($, 'labels', idOf(text), translated[index]!)))
 
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) {
       return ran
     }
 
-    // 不在选项里的，是你自己打的字，也译成英文
-    const inEnglish = async (answer: string) =>
-      texts.includes(answer) ? answer : ((await toEnglish($, answer))?.english ?? answer)
     const answers = Object.fromEntries(
       await Promise.all(
-        Object.entries(ran.result.answers as Record<string, string | string[]>).map(async ([question, answer]) => [
-          question,
-          // 多选的答案要拼成一个字符串，用逗号隔开
-          Array.isArray(answer) ? (await Promise.all(answer.map(inEnglish))).join(', ') : await inEnglish(answer),
-        ]),
+        Object.entries(ran.result.answers as Record<string, string | string[]>).map(async ([question, given]) => {
+          // 多选的答案，桌面端给数组，终端给逗号隔开的字符串。Claude Code 只收字符串
+          const answer = Array.isArray(given) ? given.join(', ') : given
+          const { options } = (e.questions as Question[]).find(one => one.question === question)!
+          // 摘掉勾选的选项，剩下的是你自己打的字，只译这一段
+          const typed = options
+            .reduce((rest, { label }) => rest.replace(`, ${label}, `, ', '), `, ${answer}, `)
+            .slice(2, -2)
+          const translation = await toEnglish($, typed)
+
+          return [question, translation ? answer.replace(typed, () => translation.english) : answer]
+        }),
       ),
     )
 
@@ -314,7 +410,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
-    const shown = async (text: string) => (await read($, { ...labels, id: idOf(text) })) ?? text
+    const shown = async (text: string) => (await recall($, 'labels', idOf(text))) ?? text
     const questions = await Promise.all(
       (e.props.questions as Question[]).map(async one => {
         const header = await shown(one.header)
@@ -325,11 +421,19 @@ export const register: Register = on => {
           // 标题最多 12 个字符，超了整个框都会退回英文
           header: header.length > 12 ? one.header : header,
           options: await Promise.all(
-            one.options.map(async option => ({
-              ...option,
-              label: await shown(option.label),
-              ...(option.description && { description: await shown(option.description) }),
-            })),
+            one.options.map(async option => {
+              const label = await shown(option.label)
+              const description = await shown(option.description ?? '')
+
+              if (e.surface !== 'terminal') {
+                return { ...option, label, ...(description && { description }) }
+              }
+
+              // 终端不让改选项的名字，一改整个框都会退回英文，所以把译名写在说明的开头
+              const beside = [label !== option.label && label, description].filter(Boolean).join(': ')
+
+              return { ...option, ...(beside && { description: beside }) }
+            }),
           ),
         }
       }),

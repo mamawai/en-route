@@ -103,7 +103,7 @@ The real risk is a wrong translation. Haiku can make mistakes, so check importan
 | Text | | |
 |---|:---:|---|
 | Your messages, Claude's replies, notes while it works | ✅ | |
-| Question popups | ✅ | Claude gets your choice, and anything you type there, in English |
+| Question popups | ✅ | Claude gets your choice, and anything you type there, in English. In the terminal, option names stay in English with the translation beside them |
 | Code, links, file paths, pasted text, words you put in quotes | ➖ | On purpose: you usually need these exactly as they are |
 | Gray command descriptions, the task list, the summary box at the end of a turn | ➖ | The desktop app draws these itself, so a plugin cannot translate them on your screen alone |
 | Short notes from Claude's thinking | ➖ | On purpose: en-route leaves Claude's thinking alone |
@@ -229,7 +229,7 @@ Claude 不知道有翻译：它只收到你那句话的英文，没有任何附�
 | 内容 | | |
 |---|:---:|---|
 | 你的消息、Claude 的回复、工作中的说明 | ✅ | |
-| 选择框 | ✅ | 你选的和自己打的字，Claude 收到的都是英文 |
+| 选择框 | ✅ | 你选的和自己打的字，Claude 收到的都是英文。终端里选项的名字保留英文，译文写在旁边 |
 | 代码、链接、路径、粘贴的内容、你写在引号里的字 | ➖ | 有意保留，这些通常要一字不差 |
 | 灰色的命令描述、任务清单、每轮结束时的摘要框 | ➖ | 桌面端自己画的，插件没法只在屏幕上把它们译过来 |
 | 来自 Claude 思考的简短说明 | ➖ | 有意保留，en-route 不碰 Claude 的思考 |
