@@ -1,6 +1,6 @@
 {
   "name": "en-route",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Write in any language, let Claude work in English, and read its replies in your own language, with a button to see the English",
   "author": { "name": "mamawai" },
   "license": "MIT",
