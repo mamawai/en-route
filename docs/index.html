@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>en-route: write to Claude Code in your own language</title>
+<meta name="description" content="A Claude Code plugin. Write in your own language, Claude works in English, and you read the replies in your own language.">
+<meta property="og:title" content="en-route">
+<meta property="og:description" content="Write to Claude Code in your own language. Claude works in English.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2300694e'/%3E%3Ctext x='32' y='43' font-family='Arial' font-size='30' font-weight='700' fill='%23fff' text-anchor='middle'%3EEN%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400..800&family=Overpass+Mono:wght@400..600&display=swap">
+<style>
+/* 配色来自路牌：绿牌是你看到的，蓝牌是 Claude 看到的 */
+:root {
+  --sky: #d6e4ea;
+  --green: #00694e;
+  --green-dark: #004f3b;
+  --blue: #0a4a94;
+  --paint: #fff;
+  --lane: #ffc629;
+  --asphalt: #2f3437;
+  --steel: #8b989e;
+  --sans: Overpass, "PingFang SC", "Microsoft YaHei", "Hiragino Sans", "Noto Sans CJK SC", "Malgun Gothic", sans-serif;
+  --mono: "Overpass Mono", Consolas, Menlo, "PingFang SC", "Microsoft YaHei", monospace;
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+body {
+  background: var(--paint);
+  color: var(--asphalt);
+  font: 400 1.0625rem/1.6 var(--sans);
+}
+
+/* 页面有中英两份文字，只显示一份 */
+html:not([data-page="zh"]) .zh,
+html[data-page="zh"] .en { display: none; }
+
+a { color: inherit; text-underline-offset: .2em; }
+code { font-family: var(--mono); white-space: nowrap; }
+button { font: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--asphalt); outline-offset: 3px; }
+
+.wrap { width: min(1080px, 100% - 2.5rem); margin-inline: auto; }
+
+/* 顶栏 */
+.top { background: var(--sky); }
+.top .wrap { display: flex; align-items: center; gap: 1.5rem; padding-block: 1.25rem; }
+.name { display: flex; align-items: center; gap: .6rem; margin-right: auto; font-size: 1.25rem; font-weight: 700; }
+.name svg { width: 2.1rem; }
+.page-language {
+  min-width: 3.5rem;
+  padding: .2rem .75rem;
+  border: 2px solid var(--asphalt);
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-weight: 600;
+}
+.page-language:hover { background: var(--asphalt); color: var(--paint); }
+
+/* 首屏 */
+.hero { overflow: hidden; background: var(--sky); text-align: center; }
+h1 {
+  max-width: 17em;
+  margin: clamp(1.5rem, 4vw, 3rem) auto 0;
+  font-size: clamp(2.1rem, 5vw, 3.6rem);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -.015em;
+  text-wrap: balance;
+}
+.lead { max-width: 36em; margin: 1.1rem auto 0; font-size: 1.1875rem; text-wrap: balance; }
+
+.install {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  width: fit-content;
+  max-width: 100%;
+  margin: 2rem auto 0;
+  padding: .6rem .6rem .6rem 1.4rem;
+  border-radius: 12px;
+  background: var(--asphalt);
+  color: var(--paint);
+  text-align: left;
+}
+.install code { white-space: normal; overflow-wrap: anywhere; }
+.copy {
+  display: grid;
+  flex: none;
+  padding: .55rem 1.2rem;
+  border: 0;
+  border-radius: 7px;
+  background: var(--lane);
+  color: var(--asphalt);
+  font-weight: 700;
+}
+.copy:hover { background: #ffd564; }
+.copy:focus-visible { outline-color: var(--paint); outline-offset: -5px; }
+/* 两种状态叠在同一格，切换时按钮宽度不变 */
+.copy > span { grid-area: 1 / 1; }
+.copy .done, .copy.is-copied .idle { visibility: hidden; }
+.copy.is-copied .done { visibility: visible; }
+
+.next { margin-top: 1rem; }
+.next code { padding: .1em .4em; border-radius: 5px; background: var(--paint); font-weight: 600; }
+.next p + p { margin-top: .25rem; font-size: .9375rem; }
+
+/* 路牌：横梁和立柱在后面，两块牌子挂在前面 */
+.gantry { position: relative; margin-top: clamp(2.25rem, 5vw, 3.5rem); padding-bottom: 3.5rem; }
+.gantry::before {
+  content: "";
+  position: absolute;
+  inset: 3.4rem 4% 0;
+  border: solid var(--steel);
+  border-width: 16px 14px 0;
+}
+.board { position: relative; display: grid; grid-template-columns: 1fr 6.5rem 1fr; }
+
+.languages { display: flex; gap: .3rem; grid-column: 1; padding-inline: 1rem; }
+.languages button {
+  padding: .4rem .8rem .3rem;
+  border: 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--green-dark);
+  color: var(--paint);
+  font-size: .9375rem;
+  font-weight: 600;
+}
+.languages button:hover { background: #005c45; }
+.languages button[aria-pressed="true"] { background: var(--paint); color: var(--green); }
+
+.panel {
+  position: relative;
+  grid-row: 2;
+  padding: 1.75rem 2rem;
+  border-radius: 16px;
+  color: var(--paint);
+  text-align: left;
+}
+.panel::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 3px solid var(--paint);
+  border-radius: 11px;
+  pointer-events: none;
+}
+.yours { grid-column: 1; background: var(--green); }
+.claudes { grid-column: 3; background: var(--blue); }
+.panel h2 { font-size: 1.0625rem; font-weight: 600; }
+.line { display: flex; flex-direction: column; gap: .75rem; min-height: 9rem; padding-block: 1rem; }
+.line + .line { border-top: 3px solid var(--paint); }
+.line p { font-size: clamp(1.25rem, 2.1vw, 1.5rem); font-weight: 600; line-height: 1.35; transform-origin: 50% 0; }
+.line button {
+  align-self: flex-start;
+  margin-top: auto;
+  padding: .05rem .7rem;
+  border: 2px solid var(--paint);
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.line button:hover { background: var(--paint); color: var(--green); }
+.panel :focus-visible, .languages :focus-visible { outline-color: var(--lane); }
+
+.between {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  grid-area: 2 / 2;
+}
+.between .arrow { width: 3.4rem; fill: var(--asphalt); }
+.between .back { transform: rotate(180deg); }
+.shield { width: 4.4rem; }
+
+.road { height: 5rem; background: var(--asphalt); }
+.road::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: repeating-linear-gradient(90deg, var(--lane) 0 56px, transparent 56px 112px) 0 50% / 112px 7px repeat-x;
+}
+
+/* 换语言时走一趟：你写的 → 英文 → Claude 的回复 → 译回来 */
+.is-riding .leg { animation: arrive .4s ease-out both; }
+.is-riding .leg-2 { animation-delay: .5s; }
+.is-riding .leg-3 { animation-delay: 1.1s; }
+.is-riding .leg-4 { animation-delay: 1.6s; }
+.is-riding .road::before { animation: drive 2s cubic-bezier(.4, 0, .3, 1); }
+@keyframes arrive { from { opacity: 0; transform: perspective(500px) rotateX(-80deg); } }
+@keyframes drive { from { background-position-x: 672px; } }
+
+/* 正文 */
+.details { padding-block: clamp(2.5rem, 6vw, 4.5rem); }
+.details section { display: grid; grid-template-columns: 1fr 2fr; gap: 1rem 3rem; }
+.details section + section { margin-top: clamp(2.5rem, 6vw, 4.5rem); }
+.details h2 { font-size: 1.625rem; font-weight: 700; line-height: 1.25; text-wrap: balance; }
+.details p, .details ul { max-width: 40em; }
+.details ul { padding-left: 1.2em; }
+.details li + li, .details p + p { margin-top: .6rem; }
+.details li::marker { color: var(--green); }
+.details dl { display: grid; grid-template-columns: 8rem 1fr; gap: .7rem 1.5rem; }
+.details p + dl { margin-top: 1.25rem; }
+.details dt { font-weight: 700; }
+.details dt code { color: var(--green); font-weight: 600; }
+.details dd { max-width: 34em; }
+
+footer { background: var(--asphalt); color: var(--paint); font-size: .9375rem; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: .75rem 2rem; padding-block: 2rem; }
+footer p { flex: 1 1 24rem; }
+footer :focus-visible { outline-color: var(--lane); }
+
+@media (max-width: 760px) {
+  .install { flex-direction: column; align-items: stretch; padding: 1rem; }
+  .install code { font-size: .9375rem; }
+  .copy { text-align: center; }
+
+  /* 手机上两块牌子上下排，箭头跟着转成竖的 */
+  .board { grid-template-columns: 1fr; }
+  .languages { padding-inline: .6rem; }
+  .languages button { flex: auto; padding-inline: .3rem; font-size: .875rem; }
+  .panel { grid-row: auto; padding: 1.4rem 1.5rem; }
+  .line { min-height: 7.5rem; }
+  .yours, .claudes, .between { grid-column: 1; }
+  .between { flex-direction: row; justify-content: center; gap: 1.5rem; grid-row: auto; padding-block: .75rem; }
+  .between .arrow { transform: rotate(90deg); width: 2.8rem; }
+  .between .back { transform: rotate(-90deg); }
+
+  .details section { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 480px) {
+  .details dl { grid-template-columns: 1fr; gap: 0; }
+  .details dd + dt { margin-top: .9rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-riding .leg, .is-riding .road::before { animation: none; }
+}
+</style>
+</head>
+<body>
+
+<svg style="display: none">
+  <symbol id="shield" viewBox="0 0 64 64">
+    <path d="M32 3c8 5 17 6 25 4 4 9 4 17 3 24-2 14-12 24-28 30C16 55 6 45 4 31 3 24 3 16 7 7c8 2 17 1 25-4Z" fill="#fff" stroke="#2f3437" stroke-width="4" stroke-linejoin="round"/>
+    <text x="32" y="39" font-size="23" font-weight="800" fill="#2f3437" text-anchor="middle">EN</text>
+  </symbol>
+  <symbol id="arrow" viewBox="0 0 64 40">
+    <path d="M2 14h34L26 2h14l22 18-22 18H26l10-12H2Z"/>
+  </symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <div class="name"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#shield"/></svg>en-route</div>
+    <a href="https://github.com/mamawai/en-route">GitHub</a>
+    <button class="page-language" type="button"><span class="en" lang="zh-CN">中文</span><span class="zh" lang="en">EN</span></button>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <div class="wrap">
+      <h1>
+        <span class="en">Write in your own language. Claude works in English.</span>
+        <span class="zh">用你的语言写，<br>Claude 用英文工作。</span>
+      </h1>
+      <p class="lead">
+        <span class="en">en-route is a plugin for Claude Code. Your message reaches Claude in English, and the reply comes back in your language.</span>
+        <span class="zh">en-route 是 Claude Code 的插件。<br>你的话译成英文交给 Claude，它的回复再译回你的语言。</span>
+      </p>
+
+      <div class="install">
+        <code id="command">/plugin install en-route --marketplace mamawai/en-route</code>
+        <button class="copy" type="button" aria-live="polite">
+          <span class="idle"><span class="en">Copy</span><span class="zh">复制</span></span>
+          <span class="done"><span class="en">Copied</span><span class="zh">已复制</span></span>
+        </button>
+      </div>
+
+      <div class="next">
+        <p>
+          <span class="en">Paste it into Claude Code, then turn it on in your project with <code class="turn-on">/en cn</code></span>
+          <span class="zh">粘贴到 Claude Code 里运行，再到你的项目里输入 <code class="turn-on">/en cn</code> 打开</span>
+        </p>
+        <p>
+          <span class="en">In the desktop app: + next to the prompt box, Plugins, Add marketplace, then enter mamawai/en-route</span>
+          <span class="zh">桌面端：点输入框旁的 +，选 Plugins、Add marketplace，填 mamawai/en-route</span>
+        </p>
+      </div>
+
+      <div class="gantry">
+        <div class="board">
+          <div class="languages" role="group" aria-label="Example language">
+            <button type="button" data-trip="zh" lang="zh-CN" aria-pressed="true">中文</button>
+            <button type="button" data-trip="ja" lang="ja" aria-pressed="false">日本語</button>
+            <button type="button" data-trip="ko" lang="ko" aria-pressed="false">한국어</button>
+            <button type="button" data-trip="fr" lang="fr" aria-pressed="false">Français</button>
+            <button type="button" data-trip="es" lang="es" aria-pressed="false">Español</button>
+          </div>
+
+          <div class="panel yours">
+            <h2><span class="en">You see</span><span class="zh">你看到的</span></h2>
+            <div class="line">
+              <p class="leg leg-1" id="typed" lang="zh-CN">把登录按钮改成蓝色，别动其他地方</p>
+              <button type="button" id="typed-button">EN</button>
+            </div>
+            <div class="line">
+              <p class="leg leg-4" id="read" lang="zh-CN">已完成，登录按钮现在是蓝色。</p>
+              <button type="button" id="read-button">EN</button>
+            </div>
+          </div>
+
+          <div class="between" aria-hidden="true">
+            <svg class="arrow" viewBox="0 0 64 40"><use href="#arrow"/></svg>
+            <svg class="shield" viewBox="0 0 64 64"><use href="#shield"/></svg>
+            <svg class="arrow back" viewBox="0 0 64 40"><use href="#arrow"/></svg>
+          </div>
+
+          <div class="panel claudes">
+            <h2><span class="en">Claude sees</span><span class="zh">Claude 看到的</span></h2>
+            <div class="line"><p class="leg leg-2" id="sent" lang="en">Change the login button to blue, and don't touch anything else.</p></div>
+            <div class="line"><p class="leg leg-3" id="reply" lang="en">Done. The login button is now blue.</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="road"></div>
+  </div>
+
+  <div class="details wrap">
+    <section>
+      <h2><span class="en">Turn it on where you want it</span><span class="zh">在需要的项目里打开</span></h2>
+      <div>
+        <p class="en">After installing, en-route is off. Type one of these in a project folder, and every conversation there uses it, new ones too. Other folders are not affected.</p>
+        <p class="zh">装好后默认是关的。在项目目录里输入下面的命令，这个目录里的对话都会生效，包括以后新开的，其他目录不受影响。</p>
+        <dl>
+          <dt><code>/en cn</code></dt>
+          <dd><span class="en">Translate, with replies always in Chinese. Any language works, such as <code>/en jp</code> or <code>/en français</code>.</span><span class="zh">打开翻译，回复固定用中文。别的语言也行，比如 <code>/en jp</code>、<code>/en français</code>。</span></dd>
+          <dt><code>/en auto</code></dt>
+          <dd><span class="en">Translate, with replies in the language you write in.</span><span class="zh">打开翻译，你用什么语言写，就用什么语言回复。</span></dd>
+          <dt><code>/en</code></dt>
+          <dd><span class="en">Turn it off in this folder, or on again.</span><span class="zh">在这个目录里关闭，或重新打开。</span></dd>
+        </dl>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="en">Claude doesn't know it's there</span><span class="zh">Claude 不知道有翻译</span></h2>
+      <div>
+        <p class="en">Claude gets your message in English and nothing else: no extra instructions, no hint about your language, not even the <code>/en</code> command. Translations appear only on your screen, paragraph by paragraph as Claude writes.</p>
+        <p class="en">So its context stays in one language, and English usually takes fewer tokens than the same text in other languages.</p>
+        <p class="zh">Claude 只收到你那句话的英文：没有附加指令，不知道你用什么语言，连 <code>/en</code> 命令也看不到。它每写完一段就译一段，译文只显示在你的屏幕上。</p>
+        <p class="zh">这样它的上下文里始终只有一种语言，而且同样的内容，英文通常更省 token。</p>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="en">Some things stay as they are</span><span class="zh">有些内容不译</span></h2>
+      <ul class="en">
+        <li>Code, links, file paths, pasted text and words you put in quotes. You usually need these exactly as written.</li>
+        <li>Gray command descriptions, the task list and the summary box at the end of a turn. The desktop app draws these itself.</li>
+        <li>Short notes from Claude's thinking. en-route leaves Claude's thinking alone.</li>
+      </ul>
+      <ul class="zh">
+        <li>代码、链接、路径、粘贴的内容，还有你写在引号里的字。这些通常要一字不差。</li>
+        <li>灰色的命令描述、任务清单、每轮结束时的摘要框。这些是桌面端自己画的。</li>
+        <li>来自 Claude 思考的简短说明。en-route 不碰 Claude 的思考。</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2><span class="en">Before you install</span><span class="zh">安装前先了解</span></h2>
+      <dl>
+        <dt><span class="en">Cost</span><span class="zh">费用</span></dt>
+        <dd><span class="en">Claude Haiku does the translating, through your own Claude Code session. It counts toward your plan or API bill.</span><span class="zh">翻译由 Claude Haiku 完成，走你自己的 Claude Code，用量算在你的套餐或 API 账单里。</span></dd>
+        <dt><span class="en">Privacy</span><span class="zh">隐私</span></dt>
+        <dd><span class="en">Your text goes to Claude and nowhere else. There is no key to set up.</span><span class="zh">内容只发给 Claude，不经过别的服务，也不用另外配置密钥。</span></dd>
+        <dt><span class="en">Mistakes</span><span class="zh">误译</span></dt>
+        <dd><span class="en">Haiku can mistranslate. Press EN under a message to check what Claude was told.</span><span class="zh">Haiku 可能译错。点消息下面的 EN，可以核对 Claude 实际收到的内容。</span></dd>
+        <dt><span class="en">Compatibility</span><span class="zh">兼容</span></dt>
+        <dd><span class="en">Tested with Claude Code 2.1.358 on Windows, in the desktop app and the terminal. The plugin interface it uses is still new, so an update may break it.</span><span class="zh">在 Windows 上用 Claude Code 2.1.358 测过，包括桌面端和终端。插件用的接口还很新，Claude Code 更新后可能失效。</span></dd>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><span class="en">en-route is an independent project, not made, reviewed or endorsed by Anthropic.</span><span class="zh">en-route 是独立项目，不是 Anthropic 制作的，也没有经过它的审核或认可。</span></p>
+    <a href="https://github.com/mamawai/en-route#anthropics-terms"><span class="en">Anthropic's terms</span><span class="zh">Anthropic 的条款</span></a>
+    <a href="https://github.com/mamawai/en-route/blob/main/LICENSE"><span class="en">MIT license</span><span class="zh">MIT 许可证</span></a>
+  </div>
+</footer>
+
+<script>
+const $ = selector => document.querySelector(selector)
+
+// 每种语言一个例子。日语那句里「保存」不译，因为引号里的字会原样保留
+const trips = {
+  zh: {
+    lang: 'zh-CN', label: '中文', command: '/en cn',
+    typed: '把登录按钮改成蓝色，别动其他地方',
+    sent: "Change the login button to blue, and don't touch anything else.",
+    reply: 'Done. The login button is now blue.',
+    read: '已完成，登录按钮现在是蓝色。',
+  },
+  ja: {
+    lang: 'ja', label: '日本語', command: '/en jp',
+    typed: '「保存」ボタンを押すと二回送信される。原因を調べて直して',
+    sent: 'Pressing the 「保存」 button submits twice. Find the cause and fix it.',
+    reply: 'Fixed. The click handler was attached twice.',
+    read: '修正しました。クリックハンドラーが二重に登録されていました。',
+  },
+  ko: {
+    lang: 'ko', label: '한국어', command: '/en kr',
+    typed: 'parseDate 테스트가 왜 실패하는지 알려줘',
+    sent: 'Tell me why the parseDate test is failing.',
+    reply: 'The test expects UTC, but the function returns local time.',
+    read: '테스트는 UTC를 기대하는데, 함수는 현지 시간을 반환합니다.',
+  },
+  fr: {
+    lang: 'fr', label: 'Français', command: '/en français',
+    typed: 'Renomme user_id en account_id partout, sauf dans les migrations',
+    sent: 'Rename user_id to account_id everywhere except in the migrations.',
+    reply: 'Renamed in 14 files. The migrations are unchanged.',
+    read: "Renommé dans 14 fichiers. Les migrations n'ont pas changé.",
+  },
+  es: {
+    lang: 'es', label: 'Español', command: '/en español',
+    typed: 'Añade una prueba para el carrito vacío',
+    sent: 'Add a test for the empty cart.',
+    reply: 'Added. All 23 tests pass.',
+    read: 'Añadida. Las 23 pruebas pasan.',
+  },
+}
+
+// 绿牌上的两行，都能像插件里那样按 EN 看英文
+const lines = [
+  { text: $('#typed'), button: $('#typed-button'), own: 'typed', english: 'sent' },
+  { text: $('#read'), button: $('#read-button'), own: 'read', english: 'reply' },
+]
+let trip
+
+function show(line, isEnglish) {
+  line.isEnglish = isEnglish
+  line.text.textContent = trip[isEnglish ? line.english : line.own]
+  line.text.lang = isEnglish ? 'en' : trip.lang
+  line.button.textContent = isEnglish ? trip.label : 'EN'
+}
+
+function ride(key) {
+  trip = trips[key]
+  lines.forEach(line => show(line, false))
+  $('#sent').textContent = trip.sent
+  $('#reply').textContent = trip.reply
+  document.querySelectorAll('.turn-on').forEach(code => { code.textContent = trip.command })
+  document.querySelectorAll('[data-trip]').forEach(tab => tab.setAttribute('aria-pressed', tab.dataset.trip === key))
+
+  // 读一次 offsetWidth，动画才会从头再放
+  const hero = $('.hero')
+  hero.classList.remove('is-riding')
+  void hero.offsetWidth
+  hero.classList.add('is-riding')
+}
+
+function showPageIn(page) {
+  document.documentElement.dataset.page = page
+  document.documentElement.lang = page === 'zh' ? 'zh-CN' : 'en'
+}
+
+lines.forEach(line => line.button.addEventListener('click', () => show(line, !line.isEnglish)))
+document.querySelectorAll('[data-trip]').forEach(tab => tab.addEventListener('click', () => ride(tab.dataset.trip)))
+$('.page-language').addEventListener('click', () => showPageIn(document.documentElement.dataset.page === 'zh' ? 'en' : 'zh'))
+
+$('.copy').addEventListener('click', async () => {
+  await navigator.clipboard.writeText($('#command').textContent)
+  $('.copy').classList.add('is-copied')
+  setTimeout(() => $('.copy').classList.remove('is-copied'), 2000)
+})
+
+// 一打开就用访客自己的语言
+const visitor = navigator.language.slice(0, 2)
+showPageIn(visitor === 'zh' ? 'zh' : 'en')
+ride(visitor in trips ? visitor : 'zh')
+</script>
+</body>
+</html>
