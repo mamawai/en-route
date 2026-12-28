@@ -57,7 +57,8 @@ export const wordsOf = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, '')
 
 // 没译，或者只译了一半：原文的英文词大多还原样留着。实测译好的最多三成（德语）
 function isLeftInEnglish(piece: string, translated: string): boolean {
-  const words = new Set(piece.toLowerCase().match(/[a-z]{4,}/g))
+  // 引号里的英文常常是原话，留着不译也对
+  const words = new Set(mask(piece, QUOTED).masked.toLowerCase().match(/[a-z]{4,}/g))
   const left = new Set(translated.toLowerCase().match(/[a-z]{4,}/g))
   const kept = [...words].filter(word => left.has(word)).length
 
@@ -69,21 +70,24 @@ function isLeftInEnglish(piece: string, translated: string): boolean {
 const keepsAll = (masked: string, translated: string) =>
   (masked.match(/⟦\d+⟧/g) ?? []).every(marker => translated.includes(marker))
 
-// 按空行切成 1500 字符左右的小块。代码块这时已经换成记号，不会被切断
-function split(masked: string): string[] {
-  const pieces: string[] = []
+// 按空行切段，不切断代码块；标题和太短的段落跟下一段放一起。
+// closed 是已经写完的段，open 是最后一段，可能还在写。后面再写多少，前面切出来的都不变
+export function cut(text: string): { closed: string[]; open: string } {
+  const { masked, restore } = mask(text, VERBATIM)
+  const paragraphs = masked.split(/\n{2,}/)
+  const closed: string[] = []
+  let piece = ''
 
-  for (const paragraph of masked.split(/\n{2,}/)) {
-    const last = pieces.at(-1)
+  paragraphs.forEach((paragraph, index) => {
+    piece = piece === '' ? paragraph : `${piece}\n\n${paragraph}`
 
-    if (last !== undefined && last.length + paragraph.length < 1500) {
-      pieces[pieces.length - 1] = `${last}\n\n${paragraph}`
-    } else {
-      pieces.push(paragraph)
+    if (index < paragraphs.length - 1 && piece.length >= 200 && !/^#+ [^\n]*$/.test(paragraph)) {
+      closed.push(restore(piece))
+      piece = ''
     }
-  }
+  })
 
-  return pieces
+  return { closed, open: restore(piece) }
 }
 
 async function ask($: EngineInterface, system: string, prompt: string, schema?: Record<string, unknown>) {
@@ -142,39 +146,33 @@ function withoutWrapper(piece: string, answer: string): string {
   return />\s*$/.test(piece) ? opened : opened.replace(/\s*<\/[^<>\n]+>\s*$/, '')
 }
 
-async function pieceFromEnglish($: EngineInterface, piece: string, language: Language): Promise<string> {
-  if (!hasWords(piece)) {
+export async function fromEnglish($: EngineInterface, piece: string, language: Language): Promise<string> {
+  const { masked, restore } = mask(piece, VERBATIM)
+
+  if (!hasWords(masked)) {
     return piece
   }
 
-  // 字母不到一半的，是 Claude 直接用中文、日文这类文字写的说明，不用查有没有译
-  const isInLetters = (piece.match(/[a-z]/gi) ?? []).length * 2 > wordsOf(piece).length
+  // 字母不到一半的，本来就是中文、日文这类文字，比如你让 Claude 写一段中文，不用查有没有译
+  const isInLetters = (masked.match(/[a-z]/gi) ?? []).length * 2 > wordsOf(masked).length
   const target = `${language.name} (${language.label})`
   // 目标语言要在原文后面再说一遍，只写在前面的话，Haiku 有时会译成别的语言
-  const prompt = `<reply>\n${piece}\n</reply>\n\nTranslate all of the text inside <reply> into ${target}: every heading, sentence, list item and table cell. Only code, file names, commands and product names stay in English.`
-  let translated = piece
+  const prompt = `<reply>\n${masked}\n</reply>\n\nTranslate all of the text inside <reply> into ${target}: every heading, sentence, list item and table cell. Only code, file names, commands and product names stay in English.`
+  let translated = masked
 
   // Haiku 偶尔会漏掉代码，或者只译一半，重译通常就好
   for (let attempt = 0; attempt < 3; attempt++) {
-    translated = withoutWrapper(piece, await ask($, FROM_ENGLISH(target), prompt))
+    translated = withoutWrapper(masked, await ask($, FROM_ENGLISH(target), prompt))
 
-    if (keepsAll(piece, translated) && !(isInLetters && isLeftInEnglish(piece, translated))) {
-      return translated
+    if (keepsAll(masked, translated) && !(isInLetters && isLeftInEnglish(masked, translated))) {
+      break
     }
   }
 
-  // 三次都原样退回来，说明本来就是用这种语言写的
-  if (wordsOf(translated) === wordsOf(piece)) {
-    return translated
+  // 三次都没译干净也先用着，但丢了代码或链接的不能用
+  if (!keepsAll(masked, translated)) {
+    throw new Error('the translation lost a kept part')
   }
 
-  throw new Error('Haiku could not translate this')
-}
-
-// 长回复切成几块同时译，比整篇译快，也更不容易漏
-export async function fromEnglish($: EngineInterface, text: string, language: Language): Promise<string> {
-  const { masked, restore } = mask(text, VERBATIM)
-  const pieces = await Promise.all(split(masked).map(piece => pieceFromEnglish($, piece, language)))
-
-  return restore(pieces.join('\n\n'))
+  return restore(translated)
 }

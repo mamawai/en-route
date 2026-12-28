@@ -27,8 +27,10 @@ function haiku(on: On, answers: Record<string, string | object | (string | Promi
 
 const typed = { wait: false, origin: { kind: 'composer' as const } }
 
-// 代替引擎：原样收下消息，把每行画成一段文字
-function engine(on: On) {
+// 代替引擎：原样收下消息，把每行画成一段文字。翻译默认已经在 /work 里打开
+function engine(on: On, folders: Record<string, unknown> = { '/work': { isOn: true, language: null } }, root = '/work') {
+  mock.store(on, folders)
+  on('session.root', () => ({ value: root }))
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   on('ui.toast', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'en' } }))
@@ -87,17 +89,11 @@ test('a prompt with pasted text has its button too, and the paste stays as it is
   await ui.unmount()
 })
 
-test('Claude is told the person’s language, also with a later prompt in English', async ($, on) => {
+test('Claude gets the English and nothing else', async ($, on) => {
   engine(on)
-  haiku(on, {
-    改一下: { ...chinese, english: 'Change it' },
-    ok: { language: 'English', label: 'English', english: '' },
-  })
+  haiku(on, { 改一下: { ...chinese, english: 'Change it' } })
 
-  await $.prompt.submit({ ...typed, text: '改一下' })
-  const later = await $.prompt.submit({ ...typed, text: 'ok' })
-  expect(later.text).toBe('ok')
-  expect(later.context?.[0]).toMatch(/Simplified Chinese/)
+  expect(await $.prompt.submit({ ...typed, text: '改一下' })).toEqual({ text: 'Change it' })
 })
 
 test('/en turns translation off, both ways, and on again', async ($, on) => {
@@ -108,12 +104,19 @@ test('/en turns translation off, both ways, and on again', async ($, on) => {
   // 关掉以后来回一轮，一次都没问过 Haiku
   await reply($, on, '好的，', '改完了。', () => $.command.run(en))
   expect(asked).toEqual([])
-  const off = await $.prompt.submit({ ...typed, text: '改一下' })
-  expect(off.text).toBe('改一下')
-  expect(off.context?.[0]).toMatch(/translation layer is off/)
+  expect((await $.prompt.submit({ ...typed, text: '改一下' })).text).toBe('改一下')
 
-  expect((await $.command.run(en)).text).toMatch(/^translation is on\. Tip:/)
+  expect((await $.command.run(en)).text).toMatch(/^translation is on in this folder.* Tip:/)
   expect((await $.prompt.submit({ ...typed, text: '改一下' })).text).toBe('Change it')
+})
+
+test('a folder where /en was never used is left alone', async ($, on) => {
+  engine(on, { '/work': { isOn: true, language: null } }, '/other')
+  const asked = haiku(on, {})
+  await reply($, on, 'Done. ', 'Bye.')
+
+  expect((await $.prompt.submit({ ...typed, text: '改一下' })).text).toBe('改一下')
+  expect(asked).toEqual([])
 })
 
 test('/en with a language keeps the replies in it until /en auto', async ($, on) => {
@@ -125,16 +128,25 @@ test('/en with a language keeps the replies in it until /en auto', async ($, on)
     改一下: { ...chinese, english: 'Change it' },
   })
   const en = (args: string) => $.command.run({ command: 'en', args, origin: typed.origin } as never)
-  const noteAfter = async () => (await $.prompt.submit({ ...typed, text: '改一下' })).context?.[0]
+  // 切到英文后，按钮上写的就是会译成的语言
+  const languageAfterPrompt = async () => {
+    await $.prompt.submit({ ...typed, text: '改一下' })
+    const ui = await $.ui.mount(row('UserMessage', '改一下') as never)
+    await ui.press({ key: 'en-route-prompt' })
+    const label = (await ui.find({ key: 'en-route-prompt' }))?.text
+    await ui.unmount()
 
-  expect((await en('jp')).text).toBe('translation is on, replies in 日本語')
-  expect(await noteAfter()).toMatch(/reads Japanese/)
+    return label
+  }
+
+  expect((await en('jp')).text).toBe('translation is on in this folder, replies in 日本語')
+  expect(await languageAfterPrompt()).toBe('日本語')
 
   expect((await en('xyz')).text).toMatch(/nothing changed/)
-  expect(await noteAfter()).toMatch(/reads Japanese/)
+  expect(await languageAfterPrompt()).toBe('日本語')
 
   expect((await en('auto')).text).toMatch(/the language you write in/)
-  expect(await noteAfter()).toMatch(/reads Simplified Chinese/)
+  expect(await languageAfterPrompt()).toBe('中文')
 })
 
 test('English and code-only prompts go as typed', async ($, on) => {
@@ -215,6 +227,29 @@ test('a long reply is translated in pieces, asking again for one that lost a kep
   await ui.unmount()
 })
 
+test('a finished paragraph is translated while Claude is still writing the next one', async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  const first = 'a'.repeat(250)
+  haiku(on, { 改一下: { ...chinese, english: 'Change it' }, [first]: '第一段' })
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: `${first}\n\n` }
+    yield { kind: 'text', index: 0, text: 'The next' }
+
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await $.prompt.submit({ ...typed, text: '改一下' })
+
+  const writing = $.turn.step({ turnId: 't', index: 0, model: 'opus', messageCount: 1 })[Symbol.asyncIterator]()
+  await writing.next()
+  await clock.advance(1)
+
+  const ui = await $.ui.mount(row('AssistantMessage', `${first}\n\nThe ne`) as never)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('第一段\n\nThe ne')
+  expect((await ui.find({ key: 'en-route-reply' }))?.text).toBe('中文 …')
+  await ui.unmount()
+})
+
 test('a reply that comes back untranslated or half translated is asked for again', async ($, on) => {
   engine(on)
   const [first, second] = ['The popup works. ', 'Your answers came back without needing any extra translation step.']
@@ -242,7 +277,7 @@ test('tags that belong to the reply itself stay', async ($, on) => {
   await ui.unmount()
 })
 
-test('a note Claude already wrote in the person’s language gets no button', async ($, on) => {
+test('text already in the person’s language gets no button', async ($, on) => {
   engine(on)
   haiku(on, { 改一下: { ...chinese, english: 'Change it' }, '我先看看,再改。': '我先看看，再改。' })
   await reply($, on, '我先看看,', '再改。')

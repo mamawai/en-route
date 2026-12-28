@@ -1,32 +1,23 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Language, Prompt, Reply } from '../types'
-import { fromEnglish, languageFrom, toEnglish, wordsOf } from './translate'
+import type { Folder, Piece, Prompt } from '../types'
+import { cut, fromEnglish, languageFrom, toEnglish, wordsOf } from './translate'
 
-const isOn = atom({ plugin: 'en-route', key: 'isOn' } as const, true)
-const isFixed = atom({ plugin: 'en-route', key: 'isFixed' } as const, false)
 const language = atom({ plugin: 'en-route', key: 'language' } as const, null)
 const pending = atom({ plugin: 'en-route', key: 'pending' } as const, [])
 const prompts = { plugin: 'en-route', key: 'prompts' } as const
-const replies = { plugin: 'en-route', key: 'replies' } as const
+const pieces = { plugin: 'en-route', key: 'pieces' } as const
+const showsEnglish = { plugin: 'en-route', key: 'showsEnglish' } as const
 
 // 人发来的消息：终端、手机或网页、桌面端。后台通知和别的会话发来的不译
 const PERSON = ['composer', 'bridge', 'sdk']
 
-const WORK_IN_ENGLISH = `# Language
-The person may write in another language: a translation layer puts their messages into English before you see them, and puts your replies into their language. So think, work and write your replies in English, whatever language earlier messages, files or instructions are in. A note beside their message names the few texts to write in their language yourself. Never mention the translation.
-Text in quotation marks reaches you exactly as they typed it, because it is often wording to use as is.
-This covers the conversation only. For anything you write into files, commits or other products of the work, use the language they ask for or the one the project already uses.`
+// /en 的设置记在项目目录上：在这里开过，新开的对话也生效；没开过的目录是关的
+const folderOf = async ($: EngineInterface) =>
+  ((await $.store.get(await $.session.root())) as Folder | undefined) ?? { isOn: false, language: null }
 
-// 跟着每条消息发给 Claude，人看不到。工作中的说明、命令描述、清单和摘要框由应用自己画，插件译不到，让 Claude 直接写。
-// 选择框也译不到，但用英文：选中的答案会原样回到 Claude 那里
-const noteFor = ({ name }: Language) =>
-  `The person reads ${name}. Write the reply that ends your turn in English, because it is translated for them. The app shows these as you wrote them, so write them directly in ${name}: the short notes between tool calls, the description of a command, the task list and the end-of-turn summary box. Write question popups in English, with short and simple wording: the question, the options and their descriptions. Everything they do not see stays in English too: your thinking, searches and prompts for subagents.`
-
-// 关掉后也要说一声，不然 Claude 会照着前面的要求继续写英文，却没人译
-const NOTE_WHEN_OFF =
-  'The translation layer is off for now: this message is exactly as the person typed it, and they see what you write as it is. Write everything addressed to them in the language of their message.'
+const saveFolder = async ($: EngineInterface, folder: Folder) => $.store.set(await $.session.root(), folder)
 
 function idOf(text: string): string {
   let hash = 5381n
@@ -46,113 +37,127 @@ const promptIdOf = (text: string) => idOf(withoutPasteTags(text).replace(/\s+/g,
 const savePrompt = ($: EngineInterface, text: string, prompt: Prompt) =>
   update($, { ...prompts, id: promptIdOf(text) }, () => prompt, { lasts: 'transcript' })
 
-const saveReply = ($: EngineInterface, english: string, reply: Reply) =>
-  update($, { ...replies, id: idOf(english) }, () => reply, { lasts: 'transcript' })
-
-async function translateReply($: EngineInterface, english: string) {
+async function translatePiece($: EngineInterface, english: string) {
   const to = await read($, language)
-  const known = await read($, { ...replies, id: idOf(english) })
+  const piece = { ...pieces, id: idOf(english) }
 
-  if (to === null || known?.status === 'done') {
+  if (to === null || (await read($, piece))?.status === 'done') {
     return
   }
 
   await update($, pending, list => [...new Set([...list, english])], { lasts: 'transcript' })
   // “翻译中”不存进对话记录，否则中途关掉应用，重开后会一直停在这里
-  await update($, { ...replies, id: idOf(english) }, (): Reply => ({ status: 'running', translated: '', showsEnglish: false }))
+  await update($, piece, (): Piece => ({ status: 'running', translated: '' }))
 
+  let result: Piece
   try {
-    const translated = await fromEnglish($, english, to)
-    await saveReply($, english, { status: 'done', translated, showsEnglish: false })
+    result = { status: 'done', translated: await fromEnglish($, english, to) }
   } catch {
-    await saveReply($, english, { status: 'failed', translated: '', showsEnglish: true })
+    result = { status: 'failed', translated: '' }
   }
 
+  await update($, piece, () => result, { lasts: 'transcript' })
   await update($, pending, list => list.filter(one => one !== english), { lasts: 'transcript' })
 }
 
+// 一条回复切成的所有段
+const piecesOf = (reply: string) => {
+  const { closed, open } = cut(reply)
+
+  return [...closed, open].filter(piece => piece.trim() !== '')
+}
+
 export const register: Register = on => {
+  // 刚运行过 /en，它留在对话里的那几行还没清空
+  let isHidingCommand = false
+
   // 插件重新加载、应用重开时都会走到这里：接着译上次没译完的
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'en',
-      description: 'Choose the language of the replies (recommended), such as /en cn or /en jp. /en alone turns translation on or off',
+      description: 'Translate in this folder: choose your language, such as /en cn or /en jp. /en alone turns it on or off',
       argumentHint: '[cn | jp | any language | auto]',
     })
 
     for (const english of await read($, pending)) {
-      $.clock.after(1, () => void translateReply($, english))
+      $.clock.after(1, () => void translatePiece($, english))
     }
 
     return next(e)
   })
 
+  // /en 这条命令本身也不让 Claude 看到：存进对话之前清空
+  on('session.append', { door: 'command' }, ($, e, next) => {
+    if (!isHidingCommand) {
+      return next(e)
+    }
+
+    // 先存一行说明，再存命令本身；看到命令就到头了
+    isHidingCommand = !JSON.stringify(e.message.content).includes('<command-name>/en<')
+
+    return next({ ...e, message: { ...e.message, content: [] } })
+  })
+
   // /en 开或关；/en cn 固定回复的语言；/en auto 恢复成跟着输入走
   on('command.run', { command: 'en' }, async ($, e) => {
     const typed = e.args.trim()
-
-    if (typed === '') {
-      const isNowOn = await update($, isOn, was => !was, { lasts: 'transcript' })
-      const tip = isNowOn && !(await read($, isFixed)) ? '. Tip: choose your language, such as /en cn or /en jp' : ''
-
-      return { text: `translation is ${isNowOn ? 'on' : 'off'}${tip}`, isTextDisplayOnly: true }
-    }
+    isHidingCommand = true
 
     const isAuto = typed.toLowerCase() === 'auto'
-    const chosen = isAuto ? null : await languageFrom($, typed)
+    let folder = await folderOf($)
 
-    if (!isAuto && chosen === null) {
-      return { text: `"${typed}" is not a language I know, nothing changed`, isTextDisplayOnly: true }
+    if (typed === '') {
+      folder = { ...folder, isOn: !folder.isOn }
+    } else {
+      folder = { isOn: true, language: isAuto ? null : await languageFrom($, typed) }
+
+      if (!isAuto && folder.language === null) {
+        return { text: `"${typed}" is not a language I know, nothing changed`, isTextDisplayOnly: true }
+      }
     }
 
-    if (chosen !== null) {
-      await update($, language, () => chosen, { lasts: 'transcript' })
+    await saveFolder($, folder)
+
+    if (!folder.isOn) {
+      return { text: 'translation is off in this folder', isTextDisplayOnly: true }
     }
-    await update($, isFixed, () => !isAuto, { lasts: 'transcript' })
-    await update($, isOn, () => true, { lasts: 'transcript' })
 
     return {
-      text: `translation is on, replies ${chosen ? `in ${chosen.label}` : 'in the language you write in'}`,
+      text: folder.language
+        ? `translation is on in this folder, replies in ${folder.language.label}`
+        : 'translation is on in this folder, replies in the language you write in. Tip: choose one, such as /en cn or /en jp',
       isTextDisplayOnly: true,
     }
   }).catch(() => ({ text: 'could not reach Haiku, nothing changed', isTextDisplayOnly: true }))
 
-  on('prompt.compose', async ($, e, next) => {
-    const { sections } = await next(e)
-
-    return {
-      sections: [...sections, { id: 'en-route:language', text: WORK_IN_ENGLISH, scope: 'session' }],
-    }
-  })
-
   // 输入：任意语言 → 英文，顺便记下这个人用的语言
   on('prompt.submit', async ($, e, next) => {
-    if (e.command || e.isMeta || !PERSON.includes(e.origin.kind)) {
-      return next(e)
-    }
+    const folder = await folderOf($)
 
-    if (!(await read($, isOn))) {
-      return next({ ...e, context: [...(e.context ?? []), NOTE_WHEN_OFF] })
+    if (e.command || e.isMeta || !PERSON.includes(e.origin.kind) || !folder.isOn) {
+      return next(e)
     }
 
     const translation = await toEnglish($, e.text)
-    const english = translation?.english ?? e.text
-    const written = (await read($, isFixed)) ? undefined : translation?.language
-    const to = written ?? (await read($, language))
+    const to = folder.language ?? translation?.language
 
-    if (to === null) {
+    // 打的是英文又没选过语言，就还用这个对话之前的
+    if (to) {
+      await update($, language, () => to, { lasts: 'transcript' })
+    }
+
+    if (translation === null) {
       return next(e)
     }
 
-    if (translation !== null) {
-      const prompt = { typed: e.text, english, showsEnglish: false }
-      await update($, language, () => to, { lasts: 'transcript' })
-      // 有的界面按你打的字画这一行，有的按英文画，两种都要认得
-      await savePrompt($, e.text, prompt)
-      await savePrompt($, english, prompt)
-    }
+    const { english } = translation
+    const prompt = { typed: e.text, english, showsEnglish: false }
+    // 有的界面按你打的字画这一行，有的按英文画，两种都要认得
+    await savePrompt($, e.text, prompt)
+    await savePrompt($, english, prompt)
 
-    return next({ ...e, text: english, context: [...(e.context ?? []), noteFor(to)] })
+    // 只换成英文，不附带任何提示：Claude 不知道有翻译，看到英文自然就用英文
+    return next({ ...e, text: english })
   }).catch(($, e, next) => {
     $.ui.toast('en-route: could not translate, sent as typed')
 
@@ -186,50 +191,74 @@ export const register: Register = on => {
     )
   })
 
-  // 输出：Claude 每写完一段就送去译，不耽误它接着干活
+  // 输出：Claude 自然地写，每写完一段就送去译一段，不耽误它接着写
   on('turn.step', async function* ($, e, next) {
-    const isTranslating = e.agentId === undefined && (await read($, isOn))
-    const blocks = new Map<number, string>()
-    const send = () => {
-      for (const text of blocks.values()) {
-        $.clock.after(1, () => void translateReply($, text))
+    const isTranslating = e.agentId === undefined && (await folderOf($)).isOn
+    const texts = new Map<number, string>()
+    const sent = new Set<string>()
+    const send = (written: string[]) => {
+      for (const piece of written.filter(one => !sent.has(one))) {
+        sent.add(piece)
+        $.clock.after(1, () => void translatePiece($, piece))
       }
-      blocks.clear()
+    }
+    const finish = () => {
+      for (const text of texts.values()) {
+        send(piecesOf(text))
+      }
+      texts.clear()
     }
 
     for await (const chunk of next(e)) {
       if (chunk.kind === 'text' && isTranslating) {
-        blocks.set(chunk.index, (blocks.get(chunk.index) ?? '') + chunk.text)
+        const text = (texts.get(chunk.index) ?? '') + chunk.text
+        texts.set(chunk.index, text)
+        // 有换行才可能刚写完一段
+        if (chunk.text.includes('\n')) {
+          send(cut(text).closed)
+        }
       }
       // 开始调用工具，说明前面那段话已经写完
       if (chunk.kind === 'tool') {
-        send()
+        finish()
       }
       yield chunk
     }
 
-    send()
+    finish()
   })
 
+  // 译好的段显示译文，还没译好的先显示英文
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const to = await read($, language)
-    const known = await read($, { ...replies, id: idOf(e.props.text) })
+    const written = piecesOf(e.props.text)
+    const known = await Promise.all(written.map(piece => read($, { ...pieces, id: idOf(piece) })))
 
-    // 没送去译过的（还在往外写的、装插件之前的），或者译文和原文一样的，照原样显示
-    if (to === null || known === undefined || wordsOf(known.translated) === wordsOf(e.props.text)) {
+    // 装插件之前的，或者第一段还没写完的
+    if (to === null || known.every(one => one === undefined)) {
+      return next(e)
+    }
+
+    const translated = written.map((piece, index) => known[index]?.translated || piece).join('\n\n')
+    const isWhole = known.every(one => one?.status === 'done')
+
+    // 本来就是这种语言，没什么可切换的
+    if (isWhole && wordsOf(translated) === wordsOf(e.props.text)) {
       return next(e)
     }
 
     const { Box, Button } = $.ui.resolve(e)
-    const isTranslated = known.status === 'done' && !known.showsEnglish
-    const text = isTranslated ? known.translated : e.props.text
-    const label = known.status === 'running' ? `${to.label} …` : isTranslated ? 'EN' : to.label
+    const view = { ...showsEnglish, id: idOf(e.props.text) }
+    const isEnglish = (await read($, view)) ?? false
+    const text = isEnglish ? e.props.text : translated
+    // “↻”是有几段没译成，按一下重译；“…”是还在译
+    const hasFailed = known.some(one => one?.status === 'failed')
+    const label = isEnglish ? to.label : isWhole ? 'EN' : `${to.label} ${hasFailed ? '↻' : '…'}`
 
-    // 失败了，或者一直停在“翻译中”，按一下重新译
     const press = () =>
-      known.status === 'done'
-        ? saveReply($, e.props.text, { ...known, showsEnglish: !known.showsEnglish })
-        : translateReply($, e.props.text)
+      isEnglish || isWhole
+        ? update($, view, was => !was, { lasts: 'transcript' })
+        : Promise.all(written.map(piece => translatePiece($, piece)))
 
     return (
       <Box flexDirection="column">

@@ -1,27 +1,25 @@
 // name 给 Haiku 看（"Simplified Chinese"），label 给人看（"中文"）
 export type Language = { name: string; label: string }
 
+// 一个目录的设置。language 是 null 表示跟着输入走
+export type Folder = { isOn: boolean; language: Language | null }
+
 export type Prompt = { typed: string; english: string; showsEnglish: boolean }
 
-export type Reply = {
-  status: 'running' | 'done' | 'failed'
-  translated: string
-  showsEnglish: boolean
-}
+// 回复里的一段。没译好时 translated 是空的
+export type Piece = { status: 'running' | 'done' | 'failed'; translated: string }
 
 declare module 'claude-code' {
   interface PluginState {
     'en-route': {
-      // 用 /en 开关，只管当前对话
-      isOn: boolean
-      // 用 /en cn 这样选过语言，就不再跟着输入变
-      isFixed: boolean
+      // 这个对话正在译成的语言
       language: Language | null
-      // 还没译完的英文回复
+      // 还没译完的段
       pending: string[]
-      // 都按文本的哈希存：prompts 按原文和英文各存一份，replies 只按英文
+      // 都按文本的哈希存：prompts 按原文和英文各存一份，pieces 按每段英文，showsEnglish 按整条回复
       prompts: StateFamily<Prompt>
-      replies: StateFamily<Reply>
+      pieces: StateFamily<Piece>
+      showsEnglish: StateFamily<boolean>
     }
   }
 }
