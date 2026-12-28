@@ -335,7 +335,7 @@ test('a question popup is shown translated, and Claude gets English, also for wh
   await $.prompt.submit({ ...typed, text: '改一下' })
   const ran = await $.tool.call({ tool: 'AskUserQuestion', questions: [question] })
   expect(asked).toEqual(['Which color?'])
-  expect((ran.result as { answers: object }).answers).toEqual({ 'Which color?': ['Blue', 'Green is fine too'] })
+  expect((ran.result as { answers: object }).answers).toEqual({ 'Which color?': 'Blue, Green is fine too' })
 
   const ui = await $.ui.mount({
     plugin: 'en-route',

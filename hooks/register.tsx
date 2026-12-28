@@ -304,7 +304,8 @@ export const register: Register = on => {
       await Promise.all(
         Object.entries(ran.result.answers as Record<string, string | string[]>).map(async ([question, answer]) => [
           question,
-          Array.isArray(answer) ? await Promise.all(answer.map(inEnglish)) : await inEnglish(answer),
+          // 多选的答案要拼成一个字符串，用逗号隔开
+          Array.isArray(answer) ? (await Promise.all(answer.map(inEnglish))).join(', ') : await inEnglish(answer),
         ]),
       ),
     )
