@@ -9,7 +9,7 @@ const chinese = { language: 'Simplified Chinese', label: '中文' }
 function haiku(on: On, answers: Record<string, string | object | (string | Promise<string>)[]>) {
   const asked: string[] = []
   on('model.complete', async (_, e) => {
-    const text = (e.prompt.match(/<(message|reply)>\n([\s\S]*)\n<\/\1>/)?.[2] ?? e.prompt).trim()
+    const text = (e.prompt.match(/<(message|reply|texts)>\n([\s\S]*)\n<\/\1>/)?.[2] ?? e.prompt).trim()
     asked.push(text)
     const prepared = answers[text]
     const answer = Array.isArray(prepared) ? await prepared.shift() : prepared
@@ -34,7 +34,7 @@ function engine(on: On, folders: Record<string, unknown> = { '/work': { isOn: tr
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   on('ui.toast', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'en' } }))
-  on('ui.render', ($, e) => {
+  on('ui.render', { component: ['UserMessage', 'AssistantMessage'] }, ($, e) => {
     const { Text } = $.ui.resolve(e)
 
     return <Text>{(e.props as { text: string }).text}</Text>
@@ -299,5 +299,59 @@ test('a finished reply shows translated, and the button brings the English back'
   expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('完成，见 `a.ts`。')
   await ui.press({ key: 'en-route-reply' })
   expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('Done. See `a.ts`.')
+  await ui.unmount()
+})
+
+test('a question popup is shown translated, and Claude gets English, also for what the person typed', async ($, on) => {
+  // 排在 engine 前面，只看一眼传给引擎的内容
+  const drawn: unknown[] = []
+  on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
+    drawn.push(e.props.questions[0])
+
+    return next(e)
+  })
+  engine(on)
+  const question = {
+    question: 'Which color?',
+    header: 'Color',
+    multiSelect: true,
+    options: [
+      { label: 'Blue', description: 'Calm' },
+      { label: 'Red', description: 'Loud' },
+    ],
+  }
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    '["Which color?","Color","Blue","Calm","Red","Loud"]': { texts: ['哪种颜色？', '颜色', '蓝色', '沉稳', '红色', '醒目'] },
+    绿的也行: { ...chinese, english: 'Green is fine too' },
+  })
+  const asked: unknown[] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    asked.push(e.questions[0]!.question)
+
+    return { result: { questions: e.questions, answers: { 'Which color?': ['Blue', '绿的也行'] } } }
+  })
+
+  await $.prompt.submit({ ...typed, text: '改一下' })
+  const ran = await $.tool.call({ tool: 'AskUserQuestion', questions: [question] })
+  expect(asked).toEqual(['Which color?'])
+  expect((ran.result as { answers: object }).answers).toEqual({ 'Which color?': ['Blue', 'Green is fine too'] })
+
+  const ui = await $.ui.mount({
+    plugin: 'en-route',
+    component: 'AskUserQuestion',
+    requestId: 'ask',
+    surface: 'desktop',
+    props: { tool: 'AskUserQuestion', questions: [question] },
+  } as never)
+  expect(drawn.at(-1)).toEqual({
+    question: '哪种颜色？',
+    header: '颜色',
+    multiSelect: true,
+    options: [
+      { label: '蓝色', description: '沉稳' },
+      { label: '红色', description: '醒目' },
+    ],
+  })
   await ui.unmount()
 })

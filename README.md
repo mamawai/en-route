@@ -54,7 +54,8 @@ As Claude writes, each finished paragraph goes to Claude Haiku and its translati
 | Text | How it reaches you |
 |---|---|
 | Your messages, Claude's replies, notes while it works | Translated by Claude Haiku, with the **EN** button |
-| Command descriptions, question popups, the task list, the summary box, and some short notes | In English. The app draws these itself, out of a plugin's reach |
+| Question popups | Translated on your screen. Claude gets your choice, and anything you type there, in English |
+| Command descriptions, the task list, the summary box, and some short notes | In English. The app draws these itself, out of a plugin's reach |
 | Code, links, file paths, pasted text, words in quotation marks | Never changed |
 
 While a reply is being translated, its button ends in **…**. If a paragraph could not be translated, it stays in English and the button ends in **↻**: press it to try again. If your own message cannot be translated, it is sent as you typed it.

@@ -2,13 +2,16 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Folder, Piece, Prompt } from '../types'
-import { cut, fromEnglish, languageFrom, toEnglish, wordsOf } from './translate'
+import { cut, fromEnglish, labelsFromEnglish, languageFrom, toEnglish, wordsOf } from './translate'
 
 const language = atom({ plugin: 'en-route', key: 'language' } as const, null)
 const pending = atom({ plugin: 'en-route', key: 'pending' } as const, [])
 const prompts = { plugin: 'en-route', key: 'prompts' } as const
 const pieces = { plugin: 'en-route', key: 'pieces' } as const
 const showsEnglish = { plugin: 'en-route', key: 'showsEnglish' } as const
+const labels = { plugin: 'en-route', key: 'labels' } as const
+
+type Question = { question: string; header: string; options: { label: string; description?: string }[] }
 
 // 人发来的消息：终端、手机或网页、桌面端。后台通知和别的会话发来的不译
 const PERSON = ['composer', 'bridge', 'sdk']
@@ -268,5 +271,69 @@ export const register: Register = on => {
         </Box>
       </Box>
     )
+  })
+
+  // 选择框：先译好再弹出。只换屏幕上的字，问题和你选的答案，Claude 看到的一直是英文
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const to = await read($, language)
+
+    if (to === null || !(await folderOf($)).isOn) {
+      return next(e)
+    }
+
+    const parts = (e.questions as Question[]).flatMap(one => [
+      one.question,
+      one.header,
+      ...one.options.flatMap(option => [option.label, option.description ?? '']),
+    ])
+    const texts = [...new Set(parts)].filter(text => text !== '')
+    const translated = await labelsFromEnglish($, texts, to)
+    await Promise.all(
+      texts.map((text, index) => update($, { ...labels, id: idOf(text) }, () => translated[index]!, { lasts: 'transcript' })),
+    )
+
+    const ran = await next(e)
+    if (ran.deny !== undefined || ran.isError) {
+      return ran
+    }
+
+    // 不在选项里的，是你自己打的字，也译成英文
+    const inEnglish = async (answer: string) =>
+      texts.includes(answer) ? answer : ((await toEnglish($, answer))?.english ?? answer)
+    const answers = Object.fromEntries(
+      await Promise.all(
+        Object.entries(ran.result.answers as Record<string, string | string[]>).map(async ([question, answer]) => [
+          question,
+          Array.isArray(answer) ? await Promise.all(answer.map(inEnglish)) : await inEnglish(answer),
+        ]),
+      ),
+    )
+
+    return { result: { ...ran.result, answers } }
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    const shown = async (text: string) => (await read($, { ...labels, id: idOf(text) })) ?? text
+    const questions = await Promise.all(
+      (e.props.questions as Question[]).map(async one => {
+        const header = await shown(one.header)
+
+        return {
+          ...one,
+          question: await shown(one.question),
+          // 标题最多 12 个字符，超了整个框都会退回英文
+          header: header.length > 12 ? one.header : header,
+          options: await Promise.all(
+            one.options.map(async option => ({
+              ...option,
+              label: await shown(option.label),
+              ...(option.description && { description: await shown(option.description) }),
+            })),
+          ),
+        }
+      }),
+    )
+
+    return next({ ...e, props: { ...e.props, questions } })
   })
 }

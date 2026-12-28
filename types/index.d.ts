@@ -20,6 +20,8 @@ declare module 'claude-code' {
       prompts: StateFamily<Prompt>
       pieces: StateFamily<Piece>
       showsEnglish: StateFamily<boolean>
+      // 选择框里每段英文的译文
+      labels: StateFamily<string>
     }
   }
 }
