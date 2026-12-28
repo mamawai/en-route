@@ -1,0 +1,9 @@
+{
+  "name": "en-route",
+  "version": "0.1.0",
+  "description": "Write in any language, let Claude work in English, and read its replies in your own language, with a button to see the English",
+  "author": { "name": "mamawai" },
+  "license": "MIT",
+  "repository": "https://github.com/mamawai/en-route",
+  "types": "./types/index.d.ts"
+}

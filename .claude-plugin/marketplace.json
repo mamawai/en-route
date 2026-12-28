@@ -1,0 +1,5 @@
+{
+  "name": "mamawai",
+  "owner": { "name": "mamawai" },
+  "plugins": [{ "name": "en-route", "source": "./" }]
+}

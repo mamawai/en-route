@@ -1,0 +1,268 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+const chinese = { language: 'Simplified Chinese', label: '中文' }
+
+// 代替 Haiku：按收到的原文给出译文，数组表示每问一次给下一个；没准备的一律当作调用失败
+function haiku(on: On, answers: Record<string, string | object | (string | Promise<string>)[]>) {
+  const asked: string[] = []
+  on('model.complete', async (_, e) => {
+    const text = (e.prompt.match(/<(message|reply)>\n([\s\S]*)\n<\/\1>/)?.[2] ?? e.prompt).trim()
+    asked.push(text)
+    const prepared = answers[text]
+    const answer = Array.isArray(prepared) ? await prepared.shift() : prepared
+
+    return {
+      value:
+        answer === undefined
+          ? { isAnswered: false, reason: 'aborted', usage }
+          : { isAnswered: true, text: typeof answer === 'string' ? answer : JSON.stringify(answer), usage },
+    }
+  })
+
+  return asked
+}
+
+const typed = { wait: false, origin: { kind: 'composer' as const } }
+
+// 代替引擎：原样收下消息，把每行画成一段文字
+function engine(on: On) {
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'en' } }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{(e.props as { text: string }).text}</Text>
+  })
+}
+
+const row = (component: 'UserMessage' | 'AssistantMessage', text: string) => ({
+  plugin: 'en-route',
+  component,
+  requestId: text,
+  surface: 'desktop' as const,
+  props:
+    component === 'UserMessage'
+      ? { text, origin: { kind: 'composer' as const }, isExpanded: false }
+      : { text, isFirstOfReply: true },
+})
+
+test('a prompt reaches Claude in English with code and quoted wording untouched', async ($, on) => {
+  engine(on)
+  haiku(on, {
+    '把 ⟦1⟧ 里的按钮改成⟦2⟧': { ...chinese, english: 'Change the button in ⟦1⟧ to ⟦2⟧' },
+  })
+
+  const text = '把 `login.tsx` 里的按钮改成“登录”'
+  const sent = await $.prompt.submit({ ...typed, text })
+  expect(sent.text).toBe('Change the button in `login.tsx` to “登录”')
+
+  // 界面可能按原文画这一行，也可能按英文画
+  for (const drawn of [text, sent.text!]) {
+    const ui = await $.ui.mount(row('UserMessage', drawn) as never)
+    expect(await ui.find({ type: 'Text', text: /把 `login.tsx`/ })).toBeDefined()
+    await ui.press({ key: 'en-route-prompt' })
+    expect(await ui.find({ type: 'Text', text: /Change the button/ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('a prompt with pasted text has its button too, and the paste stays as it is', async ($, on) => {
+  engine(on)
+  haiku(on, { '有问题\n\n⟦1⟧\n\n没翻译': { ...chinese, english: 'A problem\n\n⟦1⟧\n\nNot translated' } })
+
+  await $.prompt.submit({
+    ...typed,
+    text: '有问题\n\n<pasted_content id="e280">\n粘贴的字\n</pasted_content id="e280">\n\n没翻译',
+  })
+
+  // 桌面端实际就是这样画的：没有粘贴标记，少一个空行
+  const ui = await $.ui.mount(row('UserMessage', '有问题\n粘贴的字\n\n没翻译') as never)
+  await ui.press({ key: 'en-route-prompt' })
+  const shown = (await ui.find({ type: 'Text', text: /./ }))?.text
+  expect(shown).toMatch(/^A problem\s+粘贴的字\s+Not translated$/)
+  await ui.unmount()
+})
+
+test('Claude is told the person’s language, also with a later prompt in English', async ($, on) => {
+  engine(on)
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    ok: { language: 'English', label: 'English', english: '' },
+  })
+
+  await $.prompt.submit({ ...typed, text: '改一下' })
+  const later = await $.prompt.submit({ ...typed, text: 'ok' })
+  expect(later.text).toBe('ok')
+  expect(later.context?.[0]).toMatch(/Simplified Chinese/)
+})
+
+test('/en turns translation off, both ways, and on again', async ($, on) => {
+  engine(on)
+  const asked = haiku(on, { 改一下: { ...chinese, english: 'Change it' } })
+  const en = { command: 'en', args: '', origin: typed.origin } as never
+
+  // 关掉以后来回一轮，一次都没问过 Haiku
+  await reply($, on, '好的，', '改完了。', () => $.command.run(en))
+  expect(asked).toEqual([])
+  const off = await $.prompt.submit({ ...typed, text: '改一下' })
+  expect(off.text).toBe('改一下')
+  expect(off.context?.[0]).toMatch(/translation layer is off/)
+
+  expect((await $.command.run(en)).text).toMatch(/^translation is on\. Tip:/)
+  expect((await $.prompt.submit({ ...typed, text: '改一下' })).text).toBe('Change it')
+})
+
+test('/en with a language keeps the replies in it until /en auto', async ($, on) => {
+  engine(on)
+  const japanese = { language: 'Japanese', label: '日本語' }
+  haiku(on, {
+    jp: japanese,
+    xyz: { language: '', label: '' },
+    改一下: { ...chinese, english: 'Change it' },
+  })
+  const en = (args: string) => $.command.run({ command: 'en', args, origin: typed.origin } as never)
+  const noteAfter = async () => (await $.prompt.submit({ ...typed, text: '改一下' })).context?.[0]
+
+  expect((await en('jp')).text).toBe('translation is on, replies in 日本語')
+  expect(await noteAfter()).toMatch(/reads Japanese/)
+
+  expect((await en('xyz')).text).toMatch(/nothing changed/)
+  expect(await noteAfter()).toMatch(/reads Japanese/)
+
+  expect((await en('auto')).text).toMatch(/the language you write in/)
+  expect(await noteAfter()).toMatch(/reads Simplified Chinese/)
+})
+
+test('English and code-only prompts go as typed', async ($, on) => {
+  engine(on)
+  const asked = haiku(on, { 'looks good': { language: 'English', label: 'English', english: '' } })
+
+  expect((await $.prompt.submit({ ...typed, text: 'looks good' })).text).toBe('looks good')
+  expect((await $.prompt.submit({ ...typed, text: '`npm test`' })).text).toBe('`npm test`')
+  expect(asked).toEqual(['looks good'])
+})
+
+test('a prompt that lost a kept part is translated again', async ($, on) => {
+  engine(on)
+  const answer = (english: string) => JSON.stringify({ ...chinese, english })
+  haiku(on, { '看看 ⟦1⟧': [answer('Take a look'), answer('Take a look at ⟦1⟧')] })
+
+  expect((await $.prompt.submit({ ...typed, text: '看看 `a.ts`' })).text).toBe('Take a look at `a.ts`')
+})
+
+test('a prompt goes as typed when Haiku fails or loses a kept part', async ($, on) => {
+  engine(on)
+  haiku(on, { '看看 ⟦1⟧': { ...chinese, english: 'Take a look' } })
+
+  expect((await $.prompt.submit({ ...typed, text: '你好' })).text).toBe('你好')
+  expect((await $.prompt.submit({ ...typed, text: '看看 `a.ts`' })).text).toBe('看看 `a.ts`')
+})
+
+// Claude 分两次写出一段回复，然后等译文
+async function reply($: Parameters<TestBody>[0], on: On, first: string, second: string, before?: () => Promise<unknown>) {
+  const clock = mock.clock(on)
+  on('turn.step', async function* (_, e) {
+    yield { kind: 'text', index: 0, text: first }
+    yield { kind: 'text', index: 0, text: second }
+
+    return { turnId: e.turnId, index: e.index, answer: first + second, toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await before?.()
+  await $.prompt.submit({ ...typed, text: '改一下' })
+
+  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'opus', messageCount: 1 })) {
+    // 只要让它流完
+  }
+  await clock.advance(1)
+
+  return clock
+}
+
+test('a reply cut off halfway is translated when the plugin starts again', async ($, on) => {
+  engine(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    // 第一次永远等不到译文，就像插件中途被重新加载
+    'Done. Bye.': [new Promise<string>(() => {}), '完成，再见。'],
+  })
+  const clock = await reply($, on, 'Done. ', 'Bye.')
+
+  const ui = await $.ui.mount(row('AssistantMessage', 'Done. Bye.') as never)
+  expect((await ui.find({ key: 'en-route-reply' }))?.text).toBe('中文 …')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('完成，再见。')
+  await ui.unmount()
+})
+
+test('a long reply is translated in pieces, asking again for one that lost a kept part', async ($, on) => {
+  engine(on)
+  const [first, second] = ['a'.repeat(1000), 'b'.repeat(1000)]
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    [`${first} ⟦1⟧`]: ['甲', '甲 ⟦1⟧'],
+    [second]: '乙',
+  })
+  await reply($, on, `${first} \`a.ts\`\n\n`, second)
+
+  const ui = await $.ui.mount(row('AssistantMessage', `${first} \`a.ts\`\n\n${second}`) as never)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('甲 `a.ts`\n\n乙')
+  await ui.unmount()
+})
+
+test('a reply that comes back untranslated or half translated is asked for again', async ($, on) => {
+  engine(on)
+  const [first, second] = ['The popup works. ', 'Your answers came back without needing any extra translation step.']
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    [first + second]: [first + second, `弹窗正常。${second}`, '弹窗正常。你的答案直接传回来了，不需要再翻译。'],
+  })
+  await reply($, on, first, second)
+
+  const ui = await $.ui.mount(row('AssistantMessage', first + second) as never)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('弹窗正常。你的答案直接传回来了，不需要再翻译。')
+  await ui.unmount()
+})
+
+test('tags that belong to the reply itself stay', async ($, on) => {
+  engine(on)
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    '<details>More</details>': '<details>更多</details>',
+  })
+  await reply($, on, '<details>', 'More</details>')
+
+  const ui = await $.ui.mount(row('AssistantMessage', '<details>More</details>') as never)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('<details>更多</details>')
+  await ui.unmount()
+})
+
+test('a note Claude already wrote in the person’s language gets no button', async ($, on) => {
+  engine(on)
+  haiku(on, { 改一下: { ...chinese, english: 'Change it' }, '我先看看,再改。': '我先看看，再改。' })
+  await reply($, on, '我先看看,', '再改。')
+
+  const ui = await $.ui.mount(row('AssistantMessage', '我先看看,再改。') as never)
+  expect(await ui.find({ key: 'en-route-reply' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a finished reply shows translated, and the button brings the English back', async ($, on) => {
+  engine(on)
+  haiku(on, {
+    改一下: { ...chinese, english: 'Change it' },
+    'Done. See ⟦1⟧.': '<回复>\n完成，见 ⟦1⟧。\n</回复>',
+  })
+  await reply($, on, 'Done. ', 'See `a.ts`.')
+
+  const ui = await $.ui.mount(row('AssistantMessage', 'Done. See `a.ts`.') as never)
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('完成，见 `a.ts`。')
+  await ui.press({ key: 'en-route-reply' })
+  expect((await ui.find({ type: 'Text', text: /./ }))?.text).toBe('Done. See `a.ts`.')
+  await ui.unmount()
+})
