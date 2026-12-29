@@ -37,6 +37,9 @@ function idOf(text: string): string {
 const withoutPasteTags = (text: string) => text.replace(/\n?<\/?pasted_content[^>]*>/g, '')
 const promptIdOf = (text: string) => idOf(withoutPasteTags(text).replace(/\s+/g, ''))
 
+// 桌面端有时会在消息开头加几段英文提醒，比如“某个后台会话还在运行”。那是写给 Claude 看的，不是人打的字
+const REMINDERS = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+\s*/
+
 // Claude Code 最多替一个插件随对话保存 256 个值、共 40 万字符，再多就报错，后面的译文全都出不来。
 // 所以屏幕上用的放在内存里，随对话保存的那一份装进 40 个桶，桶满了丢掉最早的
 const BUCKETS = { prompts: 10, pieces: 25, showsEnglish: 2, labels: 3 }
@@ -236,7 +239,11 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const translation = await toEnglish($, e.text)
+    // 提醒不译，原样放回开头
+    const reminders = e.text.match(REMINDERS)?.[0] ?? ''
+    const typed = e.text.slice(reminders.length)
+
+    const translation = await toEnglish($, typed)
     const to = folder.language ?? translation?.language
 
     // 打的是英文又没选过语言，就还用这个对话之前的
@@ -249,13 +256,13 @@ export const register: Register = on => {
     }
 
     const { english } = translation
-    const prompt = { typed: e.text, english, showsEnglish: false }
+    const prompt = { typed, english, showsEnglish: false }
     // 有的界面按你打的字画这一行，有的按英文画，两种都要认得
-    await savePrompt($, e.text, prompt)
+    await savePrompt($, typed, prompt)
     await savePrompt($, english, prompt)
 
     // 只换成英文，不附带任何提示：Claude 不知道有翻译，看到英文自然就用英文
-    return next({ ...e, text: english })
+    return next({ ...e, text: reminders + english })
   }).catch(($, e, next) => {
     $.ui.toast('en-route: could not translate, sent as typed')
 

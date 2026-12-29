@@ -89,6 +89,19 @@ test('a prompt with pasted text has its button too, and the paste stays as it is
   await ui.unmount()
 })
 
+test('reminders the app puts before a prompt stay as they are, and only the person’s words are translated', async ($, on) => {
+  engine(on)
+  haiku(on, { 改一下: { ...chinese, english: 'Change it' } })
+
+  const reminders =
+    '<system-reminder>\nThe user started "Fix it".\n</system-reminder>\n<system-reminder>\nUse `to`.\n</system-reminder>\n\n\n'
+  expect((await $.prompt.submit({ ...typed, text: `${reminders}改一下` })).text).toBe(`${reminders}Change it`)
+
+  const ui = await $.ui.mount(row('UserMessage', 'Change it') as never)
+  expect(await ui.find({ type: 'Text', text: /^改一下$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('Claude gets the English and nothing else', async ($, on) => {
   engine(on)
   haiku(on, { 改一下: { ...chinese, english: 'Change it' } })
